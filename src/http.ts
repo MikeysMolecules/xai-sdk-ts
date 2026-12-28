@@ -59,13 +59,19 @@ export function pathParam(value: string): string {
   return encodeURIComponent(segment);
 }
 
-const REDACT_HEADERS = new Set([
-  "authorization",
-  "proxy-authorization",
-  "cookie",
-  "set-cookie",
-  "x-api-key",
-  "api-key",
+// Headers printed verbatim in the XAI_DEBUG curl output. Every other header is redacted, so a
+// credential header the SDK does not know about (gateway keys such as
+// `ocp-apim-subscription-key` or `x-functions-key`, signatures, bypass tokens) cannot leak
+// through a gap in a denylist. Names are compared in lowercase.
+const SAFE_DEBUG_HEADERS = new Set([
+  "accept",
+  "accept-encoding",
+  "content-type",
+  "content-length",
+  "user-agent",
+  "x-client-request-id",
+  "xai-sdk-version",
+  "xai-sdk-language",
 ]);
 
 function redactUrl(url: string): string {
@@ -86,11 +92,8 @@ function redactUrl(url: string): string {
 
 function redactHeader(key: string, value: string): string {
   const normalized = key.toLowerCase();
-  const sensitive =
-    REDACT_HEADERS.has(normalized) ||
-    /(?:auth|token|secret|api[-_]?key|cookie|credential|session)/i.test(normalized);
-  if (!sensitive) return value;
   if (normalized === "authorization" && /^bearer\s+/i.test(value)) return "Bearer [REDACTED]";
+  if (SAFE_DEBUG_HEADERS.has(normalized)) return value;
   return "[REDACTED]";
 }
 
