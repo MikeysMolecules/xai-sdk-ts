@@ -31,10 +31,33 @@ import {
 import type { HttpMeta, RequestOpts } from "./types.js";
 import type { SpaceXSI } from "./client.js";
 
+/**
+ * Splits a URL or path into the part before any query or fragment, the query (without `?`), and the
+ * fragment (with `#`). A fragment is split off first because a `?` inside it is not a query.
+ */
+function splitURLSuffix(value: string): { head: string; query: string | undefined; hash: string } {
+  const hashAt = value.indexOf("#");
+  const hash = hashAt === -1 ? "" : value.slice(hashAt);
+  const rest = hashAt === -1 ? value : value.slice(0, hashAt);
+  const queryAt = rest.indexOf("?");
+  if (queryAt === -1) return { head: rest, query: undefined, hash };
+  return { head: rest.slice(0, queryAt), query: rest.slice(queryAt + 1), hash };
+}
+
+/**
+ * Joins a base URL and a path, keeping any query string or fragment on the base (for example a
+ * gateway `?code=...`) after the joined path instead of letting the path land inside it. Query
+ * strings on the base and on the path are both kept, base first. A base without a query or
+ * fragment joins exactly as plain string concatenation did.
+ */
 export function joinURL(base: string, path: string): string {
-  const b = base.replace(/\/+$/, "");
-  const p = path.startsWith("/") ? path : `/${path}`;
-  return `${b}${p}`;
+  const b = splitURLSuffix(base);
+  const p = splitURLSuffix(path);
+  const basePath = b.head.replace(/\/+$/, "");
+  const joinedPath = p.head.startsWith("/") ? p.head : `/${p.head}`;
+  const queries = [b.query, p.query].filter((q): q is string => q !== undefined && q !== "");
+  const query = queries.length > 0 ? `?${queries.join("&")}` : "";
+  return `${basePath}${joinedPath}${query}${b.hash || p.hash}`;
 }
 
 /**
