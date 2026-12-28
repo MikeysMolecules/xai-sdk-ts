@@ -656,9 +656,26 @@ type StreamEvent =
       sequence_number?: number;
     }
   | {
+      type: "response.reasoning_summary_part.added";
+      item_id?: string;
+      output_index?: number;
+      summary_index?: number;
+      part?: { type: "summary_text"; text: string };
+      sequence_number?: number;
+    }
+  | {
+      type: "response.reasoning_summary_part.done";
+      item_id?: string;
+      output_index?: number;
+      summary_index?: number;
+      part?: { type: "summary_text"; text: string };
+      sequence_number?: number;
+    }
+  | {
       type: "response.reasoning_summary_text.delta";
       item_id?: string;
       output_index?: number;
+      summary_index?: number;
       delta: string;
       sequence_number?: number;
     }
@@ -666,6 +683,7 @@ type StreamEvent =
       type: "response.reasoning_summary_text.done";
       item_id?: string;
       output_index?: number;
+      summary_index?: number;
       text?: string;
       sequence_number?: number;
     }

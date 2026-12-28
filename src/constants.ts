@@ -37,6 +37,8 @@ export const KNOWN_STREAM_EVENT_TYPES = [
   "response.output_text.done",
   "response.reasoning_text.delta",
   "response.reasoning_text.done",
+  "response.reasoning_summary_part.added",
+  "response.reasoning_summary_part.done",
   "response.reasoning_summary_text.delta",
   "response.reasoning_summary_text.done",
   "response.function_call_arguments.delta",

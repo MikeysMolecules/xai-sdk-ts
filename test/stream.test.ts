@@ -328,6 +328,55 @@ describe("stream.on and stream.done", () => {
     expect(stream.done()).toBe(stream.done());
   });
 
+  it("yields reasoning summary part events and lets on() listen for them", async () => {
+    const stream = await streamOf([
+      { type: "response.created", response: { id: "resp_s", status: "in_progress", output: [] } },
+      {
+        type: "response.reasoning_summary_part.added",
+        item_id: "rs_1",
+        output_index: 0,
+        summary_index: 0,
+        part: { type: "summary_text", text: "" },
+      },
+      {
+        type: "response.reasoning_summary_text.delta",
+        item_id: "rs_1",
+        output_index: 0,
+        summary_index: 0,
+        delta: "Thinking",
+      },
+      {
+        type: "response.reasoning_summary_part.done",
+        item_id: "rs_1",
+        output_index: 0,
+        summary_index: 0,
+        part: { type: "summary_text", text: "Thinking" },
+      },
+      { type: "response.completed", response: completedResponse },
+    ]);
+    const types: Array<string> = [];
+    const parts: Array<string> = [];
+    stream
+      .on("response.reasoning_summary_part.added", (event) => {
+        parts.push(`added:${event.part?.text ?? ""}:${String(event.summary_index)}`);
+      })
+      .on("response.reasoning_summary_part.done", (event) => {
+        parts.push(`done:${event.part?.text ?? ""}:${String(event.summary_index)}`);
+      })
+      .on("response.reasoning_summary_text.delta", (event) => {
+        parts.push(`delta:${event.delta}:${String(event.summary_index)}`);
+      });
+    for await (const event of stream) types.push(event.type);
+    expect(types).toEqual([
+      "response.created",
+      "response.reasoning_summary_part.added",
+      "response.reasoning_summary_text.delta",
+      "response.reasoning_summary_part.done",
+      "response.completed",
+    ]);
+    expect(parts).toEqual(["added::0", "delta:Thinking:0", "done:Thinking:0"]);
+  });
+
   it("sends each event type to its listeners", async () => {
     const stream = await streamOf([
       ...events.slice(0, 3),

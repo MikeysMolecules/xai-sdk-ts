@@ -84,6 +84,9 @@ export function listenForEvents(stream: ResponseStream): ResponseStream {
     .on("image", (image) => image.result)
     .on("citation", (citation) => citation.url.length)
     .on("response.function_call_arguments.delta", (event) => event.delta.length)
+    .on("response.reasoning_summary_part.added", (event) => event.part?.text.length ?? event.summary_index)
+    .on("response.reasoning_summary_part.done", (event) => event.part?.text.length ?? event.summary_index)
+    .on("response.reasoning_summary_text.delta", (event) => event.summary_index)
     .on("response.completed", (event) => event.response.id)
     .on("error", (event) => event.error?.status);
 }
