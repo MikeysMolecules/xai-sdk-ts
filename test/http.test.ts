@@ -4,7 +4,9 @@ import {
   APIConnectionError,
   APIError,
   APIProtocolError,
+  APIStatusError,
   AbortError,
+  RateLimitError,
   TimeoutError,
   SpaceXSI,
 } from "../src/index.js";
@@ -162,7 +164,7 @@ describe("http send", () => {
         maxRetries: 0,
         maxResponseBodyBytes: 16,
       }).responses.create(createBody),
-    ).rejects.toBeInstanceOf(APIProtocolError);
+    ).rejects.toMatchObject({ name: "APIStatusError", status: 400, requestId: "req_error" });
   });
 
   it("times out the overall request as TimeoutError", async () => {
@@ -255,6 +257,126 @@ describe("http send", () => {
     const res = await new SpaceXSI({ apiKey: "k", fetch, maxRetries: 0 }).responses.create(createBody);
     expect(typeof res.toText).toBe("function");
     expect(res.toText()).toBe("Hello world");
+  });
+});
+
+describe("oversized error bodies", () => {
+  /** An error body that keeps producing bytes, so a reader that does not stop would never finish. */
+  function endlessError(status: number) {
+    const state = { pulled: 0, cancelled: false };
+    const chunk = new TextEncoder().encode("x".repeat(1024));
+    const body = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        state.pulled += 1;
+        controller.enqueue(chunk);
+      },
+      cancel() {
+        state.cancelled = true;
+      },
+    });
+    const response = new Response(body, {
+      status,
+      headers: { "content-type": "text/plain", "x-request-id": "req_big", "retry-after": "0" },
+    });
+    return { response, state };
+  }
+
+  it("keeps RateLimitError and retries a 429 whose body exceeds maxResponseBodyBytes", async () => {
+    const states: Array<{ pulled: number; cancelled: boolean }> = [];
+    const { fetch, captured } = mockFetch(() => {
+      const { response, state } = endlessError(429);
+      states.push(state);
+      return response;
+    });
+    const client = new SpaceXSI({ apiKey: "k", fetch, maxRetries: 2, maxResponseBodyBytes: 256 });
+    const err = await client.models.list().catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(RateLimitError);
+    expect(err).toMatchObject({ status: 429, requestId: "req_big" });
+    expect(captured.requests).toHaveLength(3);
+    expect(states).toHaveLength(3);
+    for (const state of states) {
+      expect(state.cancelled).toBe(true);
+      expect(state.pulled).toBeLessThan(4);
+    }
+  });
+
+  it.each([503, 500])("keeps status %i and retries a GET whose error body exceeds maxResponseBodyBytes", async (status) => {
+    const { fetch, captured } = mockFetch(() => endlessError(status).response);
+    const client = new SpaceXSI({ apiKey: "k", fetch, maxRetries: 2, maxResponseBodyBytes: 256 });
+    const err = await client.models.list().catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(APIStatusError);
+    expect(err).not.toBeInstanceOf(APIProtocolError);
+    expect(err).toMatchObject({ status, requestId: "req_big" });
+    expect(captured.requests).toHaveLength(3);
+  });
+
+  it("keeps status 400 and does not retry when the error body exceeds maxResponseBodyBytes", async () => {
+    const { fetch, captured } = mockFetch(() => endlessError(400).response);
+    const client = new SpaceXSI({ apiKey: "k", fetch, maxRetries: 2, maxResponseBodyBytes: 256 });
+    const err = await client.responses.create(createBody).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(APIStatusError);
+    expect(err).not.toBeInstanceOf(APIProtocolError);
+    expect(err).toMatchObject({ status: 400, requestId: "req_big" });
+    expect(captured.requests).toHaveLength(1);
+  });
+
+  it("still throws APIProtocolError when a 200 body exceeds maxResponseBodyBytes", async () => {
+    const { fetch, captured } = mockFetch(() => endlessError(200).response);
+    const client = new SpaceXSI({ apiKey: "k", fetch, maxRetries: 2, maxResponseBodyBytes: 256 });
+    const err = await client.models.list().catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(APIProtocolError);
+    expect(err).toMatchObject({ message: "Response body exceeds 256 bytes" });
+    expect((err as APIProtocolError).status).toBeUndefined();
+    expect(captured.requests).toHaveLength(1);
+  });
+
+  it("keeps the truncated prefix of an oversized JSON error body as the message", async () => {
+    const big = JSON.stringify({ code: "rate_limited", error: "Too many requests. " + "x".repeat(300) });
+    const { fetch } = mockFetch(
+      () =>
+        new Response(big, {
+          status: 429,
+          headers: { "content-type": "application/json", "x-request-id": "req_json", "retry-after": "0" },
+        }),
+    );
+    const client = new SpaceXSI({ apiKey: "k", fetch, maxRetries: 0, maxResponseBodyBytes: 256 });
+    const err = await client.models.list().catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(RateLimitError);
+    expect(err).toMatchObject({ status: 429, requestId: "req_json" });
+    expect((err as RateLimitError).message.startsWith('{"code":"rate_limited"')).toBe(true);
+    expect((err as RateLimitError).message.length).toBeLessThanOrEqual(256);
+  });
+
+  it("flushes a multi-byte character split by truncation and keeps the HTTP status", async () => {
+    // 255 ASCII bytes, then the three bytes of "€" (e2 82 ac), split so the
+    // first byte ends the first chunk and the 256 byte limit keeps only that byte.
+    const chunks = [
+      new Uint8Array([...new TextEncoder().encode("a".repeat(255)), 0xe2]),
+      new Uint8Array([0x82, 0xac, ...new TextEncoder().encode("tail".repeat(80))]),
+    ];
+    let cancelled = false;
+    const { fetch } = mockFetch(() => {
+      let next = 0;
+      const body = new ReadableStream<Uint8Array>({
+        pull(controller) {
+          // Keep producing after the two chunks so the stream stays open until it is cancelled.
+          controller.enqueue(next < chunks.length ? chunks[next++] : new Uint8Array(16).fill(0x78));
+        },
+        cancel() {
+          cancelled = true;
+        },
+      });
+      return new Response(body, {
+        status: 429,
+        headers: { "content-type": "text/plain", "x-request-id": "req_utf8", "retry-after": "0" },
+      });
+    });
+    const client = new SpaceXSI({ apiKey: "k", fetch, maxRetries: 0, maxResponseBodyBytes: 256 });
+    const err = await client.models.list().catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(RateLimitError);
+    expect(err).toMatchObject({ status: 429, requestId: "req_utf8" });
+    expect((err as RateLimitError).message).toBe("a".repeat(255) + "\uFFFD");
+    expect(cancelled).toBe(true);
   });
 });
 

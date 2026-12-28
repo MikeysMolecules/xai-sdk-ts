@@ -439,6 +439,7 @@ async function sendWithRetries(
           signal,
           lastRequestId,
           Math.min(maxResponseBodyBytes, DEFAULT_MAX_ERROR_BODY_BYTES),
+          true,
         );
         const err = await errorFromResponse(response, parsePayload(text));
         if (client.onResponse && responseForHook) {
@@ -677,6 +678,8 @@ async function readBodyWithIdle(
   signal: AbortSignal | undefined,
   requestId: string | null,
   maxBytes: number,
+  /** Return the first `maxBytes` bytes instead of throwing, for error bodies whose status must win. */
+  truncate = false,
 ): Promise<string> {
   if (!response.body) return response.text();
   const reader = response.body.getReader();
@@ -689,6 +692,17 @@ async function readBodyWithIdle(
       if (result.done) break;
       bytesRead += result.value.byteLength;
       if (maxBytes > 0 && bytesRead > maxBytes) {
+        if (truncate) {
+          const keep = result.value.byteLength - (bytesRead - maxBytes);
+          // Not streaming: flush so a multi-byte character cut at the limit becomes U+FFFD.
+          out += decoder.decode(result.value.subarray(0, keep));
+          try {
+            await reader.cancel();
+          } catch {
+            // ignore
+          }
+          return out;
+        }
         throw new APIProtocolError(`Response body exceeds ${maxBytes} bytes`, {
           requestId,
         });
