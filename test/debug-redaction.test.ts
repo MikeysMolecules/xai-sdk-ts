@@ -398,3 +398,183 @@ describe("XAI_DEBUG output from real requests (issue #46)", () => {
     });
   }
 });
+
+describe("XAI_DEBUG curl URL query redaction (issue #46 follow-up)", () => {
+  const printedUrl = (curl: string): string => curl.split("\n")[0] ?? "";
+
+  const sensitive: Array<[string, string]> = [
+    ["sig", "SIG-Q-1"],
+    ["Signature", "SIG-Q-2"],
+    ["X-Amz-Signature", "SIG-Q-3"],
+    ["X-Amz-Credential", "CRED-Q-4"],
+    ["X-Amz-Security-Token", "TOK-Q-5"],
+    ["code", "CODE-Q-6"],
+    ["CODE", "CODE-Q-7"],
+    ["x-vercel-set-bypass-cookie", "BYPASS-Q-8"],
+    ["bypass", "BYPASS-Q-9"],
+    ["x-vercel-protection-bypass", "BYPASS-Q-10"],
+    ["subscription-key", "SUB-Q-11"],
+    ["api_key", "KEY-Q-12"],
+    ["access_token", "TOK-Q-13"],
+    ["client_secret", "SEC-Q-14"],
+    ["sig_v4", "SIG-Q-15"],
+    ["oauth.sig", "SIG-Q-16"],
+    ["sig-x", "SIG-Q-17"],
+    ["function-code", "CODE-Q-18"],
+    ["code_verifier", "CODE-Q-19"],
+  ];
+
+  for (const [name, value] of sensitive) {
+    it(`redacts credential query parameter ${name}`, () => {
+      const curl = formatCurl("GET", `https://gw.example.com/v1/files?${name}=${value}&limit=5`, new Headers());
+      expect(curl).not.toContain(value);
+      expect(printedUrl(curl)).toContain("limit=5");
+      expect(printedUrl(curl)).toContain("%5BREDACTED%5D");
+    });
+  }
+
+  const benign: Array<[string, string]> = [
+    ["model", "grok-4.6"],
+    ["limit", "25"],
+    ["page", "3"],
+    ["cursor", "cur_abc"],
+    ["include", "usage"],
+    ["unicode", "yes"],
+    ["encode", "utf8"],
+    ["decode", "true"],
+    ["design", "compact"],
+    ["assign", "auto"],
+    ["signal", "on"],
+    ["sort_by", "created_at"],
+    ["order", "desc"],
+  ];
+
+  for (const [name, value] of benign) {
+    it(`keeps benign query parameter ${name} visible`, () => {
+      const curl = formatCurl("GET", `https://gw.example.com/v1/files?${name}=${value}`, new Headers());
+      expect(printedUrl(curl)).toContain(`${name}=${value}`);
+      expect(curl).not.toContain("REDACTED");
+    });
+  }
+
+  it("redacts every duplicate of a credential query parameter", () => {
+    const curl = formatCurl(
+      "GET",
+      "https://gw.example.com/v1/files?sig=DUP-SIG-1&sig=DUP-SIG-2&code=DUP-CODE-1&sig=DUP-SIG-3&limit=2",
+      new Headers(),
+    );
+    for (const secret of ["DUP-SIG-1", "DUP-SIG-2", "DUP-SIG-3", "DUP-CODE-1"]) {
+      expect(curl).not.toContain(secret);
+    }
+    expect(printedUrl(curl)).toContain("limit=2");
+  });
+
+  it("does not skip a credential parameter that follows duplicated benign parameters", () => {
+    const curl = formatCurl(
+      "GET",
+      "https://gw.example.com/v1/files?tag=a&tag=b&tag=c&code=AFTER-DUP-CODE&sig=AFTER-DUP-SIG",
+      new Headers(),
+    );
+    expect(curl).not.toContain("AFTER-DUP-CODE");
+    expect(curl).not.toContain("AFTER-DUP-SIG");
+    expect(printedUrl(curl)).toContain("tag=a&tag=b&tag=c");
+  });
+
+  it("redacts URL-encoded credential values and percent-encoded parameter names", () => {
+    const encodedValue = formatCurl(
+      "GET",
+      "https://gw.example.com/v1/files?sig=ENC%2FSIG%3DSECRET%26x&code=C%20ODE-SECRET",
+      new Headers(),
+    );
+    expect(encodedValue).not.toContain("ENC%2FSIG");
+    expect(encodedValue).not.toContain("SECRET");
+    expect(encodedValue).not.toContain("ODE-SECRET");
+
+    const encodedName = formatCurl("GET", "https://gw.example.com/v1/files?%73ig=ENCNAME-SIG&%63ode=ENCNAME-CODE", new Headers());
+    expect(encodedName).not.toContain("ENCNAME-SIG");
+    expect(encodedName).not.toContain("ENCNAME-CODE");
+  });
+
+  it("redacts credential query parameters case-insensitively alongside mixed benign ones", () => {
+    const curl = formatCurl(
+      "GET",
+      "https://gw.example.com/v1/files?Model=grok-4.6&SIG=MIX-SIG&X-Amz-Credential=MIX-CRED&design=compact&Code=MIX-CODE&BYPASS=MIX-BYPASS",
+      new Headers(),
+    );
+    for (const secret of ["MIX-SIG", "MIX-CRED", "MIX-CODE", "MIX-BYPASS"]) {
+      expect(curl).not.toContain(secret);
+    }
+    expect(printedUrl(curl)).toContain("Model=grok-4.6");
+    expect(printedUrl(curl)).toContain("design=compact");
+  });
+
+  it("still redacts URL userinfo and leaves unparsable URLs unchanged", () => {
+    const userinfo = ["fixture-user", "fixture-password"].join(":");
+    const curl = formatCurl("GET", `https://${userinfo}@gw.example.com/v1/files?sig=USERINFO-SIG`, new Headers());
+    expect(curl).not.toContain("fixture-password");
+    expect(curl).not.toContain("USERINFO-SIG");
+    expect(formatCurl("GET", "not a url", new Headers())).toContain("'not a url'");
+  });
+
+  it("does not mutate the URL string passed in", () => {
+    const url = "https://gw.example.com/v1/files?sig=IMMUT-SIG&limit=1";
+    const copy = `${url}`;
+    formatCurl("GET", url, new Headers());
+    expect(url).toBe(copy);
+  });
+});
+
+describe("XAI_DEBUG=1 query redaction on real requests (issue #46 follow-up)", () => {
+  const prev = process.env.XAI_DEBUG;
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    if (prev === undefined) delete process.env.XAI_DEBUG;
+    else process.env.XAI_DEBUG = prev;
+  });
+
+  it("redacts credential query parameters from baseURL while the outgoing request keeps them", async () => {
+    process.env.XAI_DEBUG = "1";
+    const lines: Array<string> = [];
+    vi.spyOn(console, "error").mockImplementation((msg: unknown) => {
+      lines.push(String(msg));
+    });
+    const { fetch, captured } = mockFetch(() => jsonResponse({ data: [], object: "list" }));
+    const client = new SpaceXSI({
+      apiKey: "xai-CLIENT-SECRET-KEY",
+      baseURL:
+        "https://gw.example.com/v1?sig=BASE-SIG&Signature=BASE-SIGNATURE&X-Amz-Signature=BASE-AMZSIG&X-Amz-Credential=BASE-CRED&code=BASE-CODE&x-vercel-protection-bypass=BASE-BYPASS&design=compact",
+      fetch,
+      maxRetries: 0,
+      defaultHeaders: { "x-functions-key": "BASE-FUNCTIONS" },
+    });
+    await client.files.list({ limit: 7 });
+    const out = lines.join("\n");
+    expect(out).toContain("curl -sS -X GET");
+    for (const secret of [
+      "BASE-SIG",
+      "BASE-SIGNATURE",
+      "BASE-AMZSIG",
+      "BASE-CRED",
+      "BASE-CODE",
+      "BASE-BYPASS",
+      "BASE-FUNCTIONS",
+      "xai-CLIENT-SECRET-KEY",
+    ]) {
+      expect(out, secret).not.toContain(secret);
+    }
+    expect(out).toContain("design=compact");
+    expect(out).toContain("limit=7");
+
+    const sent = new URL(captured.requests[0]!.url);
+    expect(sent.searchParams.get("sig")).toBe("BASE-SIG");
+    expect(sent.searchParams.get("Signature")).toBe("BASE-SIGNATURE");
+    expect(sent.searchParams.get("X-Amz-Signature")).toBe("BASE-AMZSIG");
+    expect(sent.searchParams.get("X-Amz-Credential")).toBe("BASE-CRED");
+    expect(sent.searchParams.get("code")).toBe("BASE-CODE");
+    expect(sent.searchParams.get("x-vercel-protection-bypass")).toBe("BASE-BYPASS");
+    expect(sent.searchParams.get("design")).toMatch(/^compact/);
+    expect(sent.searchParams.get("limit")).toBe("7");
+    expect(captured.requests[0]!.headers.get("x-functions-key")).toBe("BASE-FUNCTIONS");
+  });
+});

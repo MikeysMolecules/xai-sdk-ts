@@ -74,6 +74,16 @@ const SAFE_DEBUG_HEADERS = new Set([
   "xai-sdk-language",
 ]);
 
+// Query parameter names that carry credentials, matched anywhere in the name (case-insensitive).
+const SENSITIVE_QUERY_PART = /key|token|secret|password|auth|signature|credential|bypass/i;
+// Short credential names matched only as a whole name or a `-`, `_`, or `.` separated part, so
+// benign names such as `design`, `assign`, `signal`, `encode`, `decode`, and `unicode` stay visible.
+const SENSITIVE_QUERY_WORD = /(?:^|[-_.])(?:sig|code)(?:$|[-_.])/i;
+
+function isSensitiveQueryParam(key: string): boolean {
+  return SENSITIVE_QUERY_PART.test(key) || SENSITIVE_QUERY_WORD.test(key);
+}
+
 function redactUrl(url: string): string {
   try {
     const u = new URL(url);
@@ -81,8 +91,10 @@ function redactUrl(url: string): string {
       u.username = "REDACTED";
       u.password = "REDACTED";
     }
-    for (const key of u.searchParams.keys()) {
-      if (/key|token|secret|password|auth/i.test(key)) u.searchParams.set(key, "[REDACTED]");
+    // Snapshot the names first: `set()` collapses duplicate names, which would shift a live
+    // `keys()` iterator and could skip the next name.
+    for (const key of new Set(u.searchParams.keys())) {
+      if (isSensitiveQueryParam(key)) u.searchParams.set(key, "[REDACTED]");
     }
     return u.toString();
   } catch {
